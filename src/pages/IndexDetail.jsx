@@ -12,6 +12,7 @@ export default function IndexDetail() {
   const [total, setTotal] = useState(0);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
+  const [activeTab, setActiveTab] = useState('documents');
 
   // Search / pagination state
   const [query, setQuery] = useState('');
@@ -34,19 +35,61 @@ export default function IndexDetail() {
   const [batchDocJson, setBatchDocJson] = useState('[\n  { "id": 1 },\n  { "id": 2 }\n]');
   const [importingDocs, setImportingDocs] = useState(false);
 
+  // Index settings
+  const [settings, setSettings] = useState(null);
+  const [editingSettings, setEditingSettings] = useState(false);
+  const [settingsJson, setSettingsJson] = useState('');
+  const [savingSettings, setSavingSettings] = useState(false);
+
   useEffect(() => {
     if (!connected) { navigate('/'); return; }
     loadData();
   }, [connected, uid]);
 
   useEffect(() => {
-    searchDocuments();
-  }, [query, page]);
+    if (activeTab === 'documents') {
+      searchDocuments();
+    } else if (activeTab === 'settings') {
+      loadSettings();
+    }
+  }, [query, page, activeTab, uid]);
 
   async function loadData() {
     try {
       const s = await client.index(uid).getStats();
       setStats(s);
+    } catch (e) {
+      setError(e.message);
+    }
+  }
+
+  async function loadSettings() {
+    try {
+      const idx = client.index(uid);
+      const [searchableAttrs, displayedAttrs, filterableAttrs, sortableAttrs, rankingRules, stopWords, synonyms, distinctAttr, typoTolerance] = await Promise.all([
+        idx.getSearchableAttributes(),
+        idx.getDisplayedAttributes(),
+        idx.getFilterableAttributes(),
+        idx.getSortableAttributes(),
+        idx.getRankingRules(),
+        idx.getStopWords(),
+        idx.getSynonyms(),
+        idx.getDistinctAttribute(),
+        idx.getTypoTolerance()
+      ]);
+      const settingsData = {
+        searchableAttributes: searchableAttrs,
+        displayedAttributes: displayedAttrs,
+        filterableAttributes: filterableAttrs,
+        sortableAttributes: sortableAttrs,
+        rankingRules: rankingRules,
+        stopWords: stopWords,
+        synonyms: synonyms,
+        distinctAttribute: distinctAttr,
+        typoTolerance: typoTolerance
+      };
+      setSettings(settingsData);
+      setSettingsJson(JSON.stringify(settingsData, null, 2));
     } catch (e) {
       setError(e.message);
     }
@@ -165,6 +208,33 @@ export default function IndexDetail() {
     }
   }
 
+  async function handleSaveSettings(e) {
+    e.preventDefault();
+    setSavingSettings(true);
+    setError(null);
+    try {
+      const newSettings = JSON.parse(settingsJson);
+      const idx = client.index(uid);
+      await idx.updateSettings(newSettings);
+      setEditingSettings(false);
+      loadSettings();
+    } catch (e) {
+      setError(e.message);
+    } finally {
+      setSavingSettings(false);
+    }
+  }
+
+  function handleEditSettings() {
+    setSettingsJson(JSON.stringify(settings, null, 2));
+    setEditingSettings(true);
+  }
+
+  function handleCancelEditSettings() {
+    setSettingsJson(JSON.stringify(settings, null, 2));
+    setEditingSettings(false);
+  }
+
   const totalPages = Math.ceil(total / hitsPerPage);
 
   return (
@@ -174,14 +244,16 @@ export default function IndexDetail() {
           ← Back
         </button>
         <h2>{uid}</h2>
-        <div className="header-actions">
-          <button className="btn btn-primary btn-sm" onClick={() => setShowAddModal(true)}>
-            + Add Document
-          </button>
-          <button className="btn btn-sm" onClick={() => setShowBatchModal(true)}>
-            Batch Import
-          </button>
-        </div>
+        {activeTab === 'documents' && (
+          <div className="header-actions">
+            <button className="btn btn-primary btn-sm" onClick={() => setShowAddModal(true)}>
+              + Add Document
+            </button>
+            <button className="btn btn-sm" onClick={() => setShowBatchModal(true)}>
+              Batch Import
+            </button>
+          </div>
+        )}
       </div>
 
       {stats && (
@@ -205,83 +277,190 @@ export default function IndexDetail() {
         </div>
       )}
 
-      <div className="section">
-        <div className="search-bar">
-          <input
-            type="text"
-            value={query}
-            onChange={(e) => { setQuery(e.target.value); setPage(0); }}
-            placeholder={`Search ${uid}...`}
-          />
-          {query && (
-            <button className="btn-ghost" onClick={() => setQuery('')}>Clear</button>
+      <div className="tabs">
+        <button
+          className={`tab ${activeTab === 'documents' ? 'active' : ''}`}
+          onClick={() => setActiveTab('documents')}
+        >
+          Documents
+        </button>
+        <button
+          className={`tab ${activeTab === 'settings' ? 'active' : ''}`}
+          onClick={() => setActiveTab('settings')}
+        >
+          Settings
+        </button>
+      </div>
+
+      {activeTab === 'documents' && (
+        <div className="section">
+          <div className="search-bar">
+            <input
+              type="text"
+              value={query}
+              onChange={(e) => { setQuery(e.target.value); setPage(0); }}
+              placeholder={`Search ${uid}...`}
+            />
+            {query && (
+              <button className="btn-ghost" onClick={() => setQuery('')}>Clear</button>
+            )}
+          </div>
+
+          {error && <div className="error-msg">{error}</div>}
+
+          {loading ? (
+            <div className="page-loading">Loading documents...</div>
+          ) : (
+            <>
+              <p className="result-count">
+                {query ? `${total} results for "${query}"` : `${total} documents total`}
+              </p>
+              <div className="doc-list">
+                {documents.map((doc, i) => (
+                  <div key={doc.id ?? i} className="doc-card">
+                    <pre className="doc-json">{JSON.stringify(doc, null, 2)}</pre>
+                    <div className="doc-actions">
+                      <button
+                        className="btn btn-sm"
+                        onClick={() => handleEditDocument(doc)}
+                        disabled={doc.id === undefined}
+                      >
+                        Edit
+                      </button>
+                      <button
+                        className="btn btn-sm"
+                        onClick={() => handleDuplicateDocument(doc)}
+                      >
+                        Duplicate
+                      </button>
+                      <button
+                        className="btn btn-sm btn-danger"
+                        onClick={() => handleDeleteDocument(doc.id)}
+                        disabled={doc.id === undefined}
+                      >
+                        Delete
+                      </button>
+                    </div>
+                  </div>
+                ))}
+                {documents.length === 0 && (
+                  <p className="empty">No documents found.</p>
+                )}
+              </div>
+
+              {totalPages > 1 && (
+                <div className="pagination">
+                  <button
+                    className="btn btn-sm"
+                    disabled={page === 0}
+                    onClick={() => setPage(page - 1)}
+                  >
+                    Previous
+                  </button>
+                  <span>Page {page + 1} of {totalPages}</span>
+                  <button
+                    className="btn btn-sm"
+                    disabled={page >= totalPages - 1}
+                    onClick={() => setPage(page + 1)}
+                  >
+                    Next
+                  </button>
+                </div>
+              )}
+            </>
           )}
         </div>
+      )}
 
-        {error && <div className="error-msg">{error}</div>}
+      {activeTab === 'settings' && (
+        <div className="section">
+          <div className="settings-header">
+            <h3>Index Settings</h3>
+            {!editingSettings && settings && (
+              <button className="btn btn-primary btn-sm" onClick={handleEditSettings}>
+                Edit Settings
+              </button>
+            )}
+          </div>
 
-        {loading ? (
-          <div className="page-loading">Loading documents...</div>
-        ) : (
-          <>
-            <p className="result-count">
-              {query ? `${total} results for "${query}"` : `${total} documents total`}
-            </p>
-            <div className="doc-list">
-              {documents.map((doc, i) => (
-                <div key={doc.id ?? i} className="doc-card">
-                  <pre className="doc-json">{JSON.stringify(doc, null, 2)}</pre>
-                  <div className="doc-actions">
+          {error && <div className="error-msg">{error}</div>}
+
+          {!settings ? (
+            <div className="page-loading">Loading settings...</div>
+          ) : (
+            <>
+              {editingSettings ? (
+                <form onSubmit={handleSaveSettings} className="settings-form">
+                  <div className="form-group">
+                    <label>Settings JSON</label>
+                    <textarea
+                      value={settingsJson}
+                      onChange={(e) => setSettingsJson(e.target.value)}
+                      rows={20}
+                      className="settings-textarea"
+                    />
+                  </div>
+                  <div className="settings-actions">
                     <button
-                      className="btn btn-sm"
-                      onClick={() => handleEditDocument(doc)}
-                      disabled={doc.id === undefined}
+                      type="button"
+                      className="btn"
+                      onClick={handleCancelEditSettings}
                     >
-                      Edit
+                      Cancel
                     </button>
                     <button
-                      className="btn btn-sm"
-                      onClick={() => handleDuplicateDocument(doc)}
+                      type="submit"
+                      className="btn btn-primary"
+                      disabled={savingSettings}
                     >
-                      Duplicate
-                    </button>
-                    <button
-                      className="btn btn-sm btn-danger"
-                      onClick={() => handleDeleteDocument(doc.id)}
-                      disabled={doc.id === undefined}
-                    >
-                      Delete
+                      {savingSettings ? 'Saving...' : 'Save Settings'}
                     </button>
                   </div>
+                </form>
+              ) : (
+                <div className="settings-display">
+                  <div className="setting-section">
+                    <h4>Searchable Attributes</h4>
+                    <pre>{JSON.stringify(settings.searchableAttributes, null, 2)}</pre>
+                  </div>
+                  <div className="setting-section">
+                    <h4>Displayed Attributes</h4>
+                    <pre>{JSON.stringify(settings.displayedAttributes, null, 2)}</pre>
+                  </div>
+                  <div className="setting-section">
+                    <h4>Filterable Attributes</h4>
+                    <pre>{JSON.stringify(settings.filterableAttributes, null, 2)}</pre>
+                  </div>
+                  <div className="setting-section">
+                    <h4>Sortable Attributes</h4>
+                    <pre>{JSON.stringify(settings.sortableAttributes, null, 2)}</pre>
+                  </div>
+                  <div className="setting-section">
+                    <h4>Ranking Rules</h4>
+                    <pre>{JSON.stringify(settings.rankingRules, null, 2)}</pre>
+                  </div>
+                  <div className="setting-section">
+                    <h4>Stop Words</h4>
+                    <pre>{JSON.stringify(settings.stopWords, null, 2)}</pre>
+                  </div>
+                  <div className="setting-section">
+                    <h4>Synonyms</h4>
+                    <pre>{JSON.stringify(settings.synonyms, null, 2)}</pre>
+                  </div>
+                  <div className="setting-section">
+                    <h4>Distinct Attribute</h4>
+                    <pre>{JSON.stringify(settings.distinctAttribute, null, 2)}</pre>
+                  </div>
+                  <div className="setting-section">
+                    <h4>Typo Tolerance</h4>
+                    <pre>{JSON.stringify(settings.typoTolerance, null, 2)}</pre>
+                  </div>
                 </div>
-              ))}
-              {documents.length === 0 && (
-                <p className="empty">No documents found.</p>
               )}
-            </div>
-
-            {totalPages > 1 && (
-              <div className="pagination">
-                <button
-                  className="btn btn-sm"
-                  disabled={page === 0}
-                  onClick={() => setPage(page - 1)}
-                >
-                  Previous
-                </button>
-                <span>Page {page + 1} of {totalPages}</span>
-                <button
-                  className="btn btn-sm"
-                  disabled={page >= totalPages - 1}
-                  onClick={() => setPage(page + 1)}
-                >
-                  Next
-                </button>
-              </div>
-            )}
-          </>
-        )}
-      </div>
+            </>
+          )}
+        </div>
+      )}
 
       {showAddModal && (
         <div className="modal-overlay" onClick={() => setShowAddModal(false)}>
